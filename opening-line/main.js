@@ -1,101 +1,175 @@
-// Opening Line page: two small enhancements. The page reads fully without this file.
+// Progressive enhancement for the track tabs, films and answer reveals.
 (function () {
   "use strict";
-  var reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-  // 1. The spine: starts under the hero headline, ends at the footer dot, draws as you scroll.
-  var page = document.querySelector(".page");
-  var spine = document.querySelector(".spine");
-  var line = document.querySelector(".spine-line");
-  var title = document.getElementById("hero-title");
-  var end = document.querySelector(".spine-end");
-  var top = 0, height = 0;
+  const nav = document.querySelector(".track-tabs");
+  if (!nav) return;
 
-  function place() {
-    if (!page || !spine || !title || !end) return;
-    var p = page.getBoundingClientRect();
-    var t = title.getBoundingClientRect();
-    var e = end.getBoundingClientRect();
-    top = t.bottom - p.top + 24;
-    var bottom = e.top - p.top + e.height / 2;
-    height = Math.max(0, bottom - top);
-    spine.style.top = top + "px";
-    spine.style.bottom = "auto";
-    spine.style.height = height + "px";
-    draw();
+  const tracks = [1, 2, 3, 4].map(number => {
+    const hash = "#track-" + number;
+    const tab = nav.querySelector('a[href="' + hash + '"]');
+    const panel = document.getElementById(hash.slice(1));
+    const video = panel?.querySelector("video");
+    return tab && tab.id === "tab-" + number && video && panel.matches("section.track")
+      ? { hash, tab, panel, video } : null;
+  });
+  if (tracks.some(track => !track)) return;
+
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let active = -1;
+  let playlist = null;
+
+  function pauseOthers(video) {
+    for (const track of tracks) {
+      if (track.video !== video && !track.video.paused) track.video.pause();
+    }
   }
 
-  function draw() {
-    if (!line || !height) return;
-    if (reduce.matches) { line.style.transform = "none"; return; }
-    var pageTop = page.getBoundingClientRect().top + window.scrollY;
-    var reached = window.scrollY + window.innerHeight * 0.75 - (pageTop + top);
-    var k = Math.min(1, Math.max(0, reached / height));
-    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) k = 1;
-    line.style.transform = "scaleY(" + k.toFixed(4) + ")";
+  function select(index, fromPlaylist = false) {
+    if (index === active) return;
+    if (!fromPlaylist) playlist = null;
+    const moveFocus = active >= 0 && tracks[active].panel.contains(document.activeElement);
+    active = index;
+    pauseOthers(tracks[index].video);
+    tracks.forEach(({ tab, panel }, position) => {
+      const selected = position === index;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      panel.hidden = !selected;
+    });
+    if (moveFocus) tracks[index].tab.focus({ preventScroll: true });
   }
 
-  var ticking = false;
-  window.addEventListener("scroll", function () {
-    if (ticking) return;
-    ticking = true;
-    window.requestAnimationFrame(function () { ticking = false; draw(); });
-  }, { passive: true });
-  window.addEventListener("resize", place);
-  window.addEventListener("load", place);
-  document.addEventListener("toggle", place, true); // details open and close change the page height
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(place);
-  place();
+  function trackFromHash() {
+    return tracks.findIndex(track => track.hash === location.hash);
+  }
 
-  // 2. "Play all four": plays the films in order, each one in place. Without JS the button is a link to Track 1.
-  var playAll = document.querySelector("[data-play-all]");
-  var videos = Array.prototype.slice.call(document.querySelectorAll(".track video"));
-  var allVideos = Array.prototype.slice.call(document.querySelectorAll("video"));
-  var playlist = null;
+  function syncLocation() {
+    const index = trackFromHash();
+    if (index >= 0) select(index);
+    else if (!location.hash) select(0);
+    else playlist = null;
+  }
 
-  function pauseOthers(active) {
-    allVideos.forEach(function (video) {
-      if (video !== active && !video.paused) video.pause();
+  function saveLocation(index, replace = false) {
+    const hash = tracks[index].hash;
+    if (location.hash === hash) return;
+    if (replace) history.replaceState(history.state, "", hash);
+    else history.pushState(history.state, "", hash);
+  }
+
+  function activate(index) {
+    select(index);
+    saveLocation(index);
+  }
+
+  function ordinaryClick(event) {
+    return !event.defaultPrevented && event.button === 0 &&
+      !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+  }
+
+  function play(index, { restart = false, scroll = true } = {}) {
+    const video = tracks[index].video;
+    const queue = playlist;
+    pauseOthers(video);
+    if (restart) video.currentTime = 0;
+    if (scroll) {
+      video.scrollIntoView({ behavior: reduceMotion.matches ? "instant" : "smooth", block: "center" });
+    }
+    video.play()?.catch(() => {
+      if (queue && playlist === queue && queue.index === index) playlist = null;
     });
   }
 
-  allVideos.forEach(function (video) {
-    video.addEventListener("play", function () {
+  function startPlaylist() {
+    playlist = { index: 0 };
+    select(0, true);
+    saveLocation(0);
+    play(0, { restart: true });
+  }
+
+  nav.setAttribute("role", "tablist");
+  tracks.forEach(({ hash, tab, panel, video }, index) => {
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-controls", hash.slice(1));
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", tab.id);
+    panel.tabIndex = 0;
+
+    tab.addEventListener("click", event => {
+      if (!ordinaryClick(event)) return;
+      event.preventDefault();
+      activate(index);
+    });
+
+    tab.addEventListener("keydown", event => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      let target = index;
+      if (event.key === "ArrowLeft") target = (index + tracks.length - 1) % tracks.length;
+      else if (event.key === "ArrowRight") target = (index + 1) % tracks.length;
+      else if (event.key === "Home") target = 0;
+      else if (event.key === "End") target = tracks.length - 1;
+      else if (event.key !== " ") return;
+      event.preventDefault();
+      activate(target);
+      tracks[target].tab.focus({ preventScroll: true });
+    });
+
+    video.addEventListener("play", () => {
       if (video.paused) return;
-      if (playlist && playlist.video !== video) playlist = null;
-      pauseOthers(video);
+      if (index !== active) video.pause();
+      else pauseOthers(video);
     });
-    video.addEventListener("ended", function () {
-      if (!playlist || playlist.video !== video || !video.ended) return;
-      var next = playlist.index + 1;
-      if (next < videos.length) start(next);
-      else playlist = null;
+
+    video.addEventListener("ended", () => {
+      if (playlist?.index !== index || !video.ended) return;
+      const next = index + 1;
+      if (next === tracks.length) {
+        playlist = null;
+        return;
+      }
+      playlist.index = next;
+      select(next, true);
+      saveLocation(next, true);
+      play(next, { restart: true });
     });
-    video.addEventListener("error", function () {
-      if (playlist && playlist.video === video) playlist = null;
+
+    video.addEventListener("error", () => {
+      if (playlist?.index === index) playlist = null;
+    });
+
+    const answers = [...panel.querySelectorAll("details.answer[data-key]")];
+    panel.querySelectorAll("fieldset.question, .question fieldset").forEach((question, position) => {
+      const answer = question.querySelector("details.answer[data-key]") || answers[position];
+      const result = answer?.querySelector(".answer-result");
+      if (!result) return;
+
+      function updateAnswer() {
+        const choice = question.querySelector('.options input[type="radio"]:checked');
+        if (!answer.open || !choice) result.textContent = "";
+        else result.textContent = choice.value === answer.dataset.key ? "Correct." : "You chose " + choice.value + ".";
+      }
+
+      result.setAttribute("role", "status");
+      question.addEventListener("change", updateAnswer);
+      answer.addEventListener("toggle", updateAnswer);
+      updateAnswer();
     });
   });
 
-  if (playAll && videos.length) {
-    playAll.addEventListener("click", function (ev) {
-      if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
-      ev.preventDefault();
-      start(0);
+  document.querySelectorAll("[data-play-one], [data-play-all]").forEach(link => {
+    link.addEventListener("click", event => {
+      if (!ordinaryClick(event)) return;
+      event.preventDefault();
+      if (link.hasAttribute("data-play-all")) startPlaylist();
+      else {
+        playlist = null;
+        play(active);
+      }
     });
-  }
+  });
 
-  function start(i) {
-    var video = videos[i];
-    var entry = { index: i, video: video };
-    playlist = entry;
-    pauseOthers(video);
-    video.currentTime = 0;
-    video.scrollIntoView({ behavior: reduce.matches ? "auto" : "smooth", block: "center" });
-    var played = video.play();
-    if (played && played.catch) {
-      played.catch(function () {
-        if (playlist === entry) playlist = null;
-      });
-    }
-  }
+  select(Math.max(0, trackFromHash()));
+  window.addEventListener("hashchange", syncLocation);
+  window.addEventListener("popstate", syncLocation);
 })();
